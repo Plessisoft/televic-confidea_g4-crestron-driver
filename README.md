@@ -1,4 +1,4 @@
-# Televic Confero Crestron
+# Televic Confidea G4 Crestron driver
 
 Bibliothèque SIMPL# pour piloter un **Televic Confidea WAP G4** (avec ou sans Dante) depuis un processeur Crestron série 4, par l'API Confero.
 
@@ -74,7 +74,7 @@ python -m unittest discover tests
 
 ## Contact
 
-[Ouvrir une issue](https://github.com/Plessisoft/televic-confero-crestron/issues), avec la version de Confero, sans jeton ni adresse publique.
+[Ouvrir une issue](https://github.com/Plessisoft/televic-confidea_g4-crestron-driver/issues), avec la version de Confero, sans jeton ni adresse publique.
 
 ## Licence
 
