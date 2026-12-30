@@ -24,6 +24,8 @@ conference.MuteAll();
 | Fonction | Méthode |
 |---|---|
 | Micros | `SetMicrophone`, `ToggleMicrophone`, `MuteAll`, `MuteDelegates` |
+| Rôle d'une place : délégué, VIP, président, auditeur | `SetRole` |
+| Batterie par poste | `Units`, événement `BatteryLow` |
 | Demandes de parole | `ClearRequests` |
 | Mode micro et nombre de micros ouverts | `SetDiscussion` |
 | Volume des haut-parleurs, en dB | `SetVolume` |
@@ -34,7 +36,7 @@ conference.MuteAll();
 - **Notifications :** Confero signale chaque changement, sans interrogation périodique. Après une coupure, tout l'état est relu.
 - **Volume :** `SetVolume` s'arrête à `MaxVolumeDb`, réglé à 0 dB.
 - **Hors ligne :** un ordre est abandonné, pas rejoué plus tard.
-- **Batteries :** `LowestBattery` vaut -1 si le système ne donne pas la charge. Certains firmwares renvoient toujours 0.
+- **Batteries :** `Units` donne pour chaque poste la place, la charge de ses deux batteries et l'autonomie. `BatteryLow` prévient sous `LowBatteryThreshold`, 20 % par défaut. Certains firmwares renvoient toujours 0 : la charge vaut alors -1, inconnue.
 
 ## Dante
 
@@ -51,11 +53,12 @@ Ne jamais publier le jeton.
 ## Tester
 
 ```
-python tools/confero_test.py --ip 192.168.1.70 --model "Confidea WAP G4 Dante" --year 2021 --firmware 7.21 --seat 1
+python tools/confero_test.py --ip 192.168.1.70 --model "Confidea WAP G4 Dante" --year 2021 --seat 1
 python tools/build_table.py
 ```
 
 - `--seat 1` ouvre brièvement le micro de la place 1.
+- `--role 3` change le rôle de la place 3, puis le rétablit.
 - `--recording` démarre puis arrête un enregistrement.
 - `--reboot` redémarre le WAP et mesure la durée.
 

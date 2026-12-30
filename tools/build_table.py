@@ -6,7 +6,7 @@ import statistics
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 COMMANDS = ["Seats", "Speakers", "Requests", "Microphone on", "Microphone off", "Volume",
-            "Discussion settings", "Meeting status", "Recording", "Devices", "Notifications", "Reboot"]
+            "Discussion settings", "Meeting status", "Recording", "Devices", "Batteries", "Seat role", "Notifications", "Reboot"]
 CONNECTIONS = {"http": "HTTP", "https": "HTTPS"}
 TIMINGS = [("response_ms", "Réponse (ms)"), ("mic_on_ms", "Ouverture micro (ms)"),
            ("mic_off_ms", "Fermeture micro (ms)"), ("volume_ms", "Volume (ms)"),

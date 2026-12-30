@@ -8,6 +8,8 @@ using Newtonsoft.Json.Linq;
 
 namespace TelevicConfero
 {
+    public enum SeatRole { Delegate, Vip, Chairperson, Listener }
+
     public enum MicrophoneMode { DirectSpeak, Request, Group, Operator, HandsFree }
 
     /// <summary>
@@ -25,6 +27,9 @@ namespace TelevicConfero
         private readonly object _lock = new object();
         private readonly Queue<Action> _commands = new Queue<Action>();
         private readonly SortedDictionary<int, Seat> _seats = new SortedDictionary<int, Seat>();
+        private readonly SortedDictionary<string, Unit> _units = new SortedDictionary<string, Unit>();
+        private Dictionary<string, int> _seatOfUnit = new Dictionary<string, int>();
+        private readonly HashSet<string> _lowUnits = new HashSet<string>();
         private readonly ManualResetEvent _stopped = new ManualResetEvent(false);
         private volatile HttpWebRequest _waiting;
         private bool _started;
@@ -42,10 +47,17 @@ namespace TelevicConfero
 
         public MicrophoneMode Mode { get; private set; }
         public int MaxSpeakers { get; private set; }
+        /// <summary>Postes sans fil en ligne, sans compter le WAP.</summary>
         public int OnlineUnits { get; private set; }
 
         /// <summary>Charge du poste le plus faible en %, -1 si inconnue.</summary>
         public int LowestBattery { get; private set; }
+
+        /// <summary>Seuil de BatteryLow, en %.</summary>
+        public int LowBatteryThreshold { get; set; }
+
+        /// <summary>Version de Confero, null si le WAP ne la donne pas.</summary>
+        public string SoftwareVersion { get; private set; }
 
         public string LastError { get; private set; }
 
@@ -58,11 +70,19 @@ namespace TelevicConfero
             get { lock (_lock) return _seats.Values.Select(seat => seat.Copy()).ToList(); }
         }
 
+        public IList<Unit> Units
+        {
+            get { lock (_lock) return _units.Values.Select(unit => unit.Copy()).ToList(); }
+        }
+
         /// <summary>Un etat a change. Appele depuis un thread de la bibliotheque.</summary>
         public event Action StateChanged;
 
         /// <summary>Une place a change : micro ou demande de parole. Utile pour orienter une camera.</summary>
         public event Action<Seat> SeatChanged;
+
+        /// <summary>Un poste vient de passer sous LowBatteryThreshold. Signale une fois par decharge.</summary>
+        public event Action<Unit> BatteryLow;
 
         public ConferoSystem(ConferoApi api, Action<string> log = null)
         {
@@ -71,6 +91,7 @@ namespace TelevicConfero
             Speakers = new int[0];
             Requests = new int[0];
             LowestBattery = -1;
+            LowBatteryThreshold = 20;
         }
 
         public void Start()
@@ -114,6 +135,25 @@ namespace TelevicConfero
 
         /// <summary>Ferme les micros des delegues seulement.</summary>
         public void MuteDelegates() { Command("couper les delegues", "DELETE", "discussion/speakers/delegates"); }
+
+        /// <summary>
+        /// Change le role d'une place. Il s'applique a la place, pas a la personne :
+        /// verifier que la reunion en cours l'accepte.
+        /// </summary>
+        public void SetRole(int seat, SeatRole role)
+        {
+            string path = "room/seats/" + seat, name = role.ToString().ToLowerInvariant();
+            Enqueue("role de la place " + seat, () =>
+            {
+                // La specification montre un objet dans ses exemples mais une chaine dans son schema
+                try { _api.Send("PATCH", path, new { role = name }); }
+                catch (ConferoException error)
+                {
+                    if (error.StatusCode != 400) throw;
+                    _api.Send("PATCH", path, name);
+                }
+            });
+        }
 
         public void ClearRequests() { Command("effacer les demandes", "DELETE", "discussion/requests"); }
 
@@ -302,17 +342,83 @@ namespace TelevicConfero
         {
             Optional(() =>
             {
-                List<JToken> online = _api.Send("GET", "device/devices")
-                    .Where(device => (string)device["state"] == "online").ToList();
-                OnlineUnits = online.Count;
-                // Un poste a deux batteries : la plus chargee compte. Certains firmwares renvoient
-                // toujours 0, que l'on traite comme inconnu.
-                List<int> levels = online
-                    .Select(device => device.SelectTokens("powerState.batteryStatus.details[*].percentage")
-                        .Select(level => (int)level).DefaultIfEmpty(0).Max())
-                    .Where(level => level > 0).ToList();
-                LowestBattery = levels.Count == 0 ? -1 : levels.Min();
+                var seats = new Dictionary<string, int>();
+                foreach (JToken seat in _api.Send("GET", "room/seats/discussion"))
+                    foreach (JToken serial in seat["units"] ?? new JArray())
+                        seats[(string)serial] = (int)seat["seatNumber"];
+                lock (_lock) _seatOfUnit = seats;
             });
+            Optional(() =>
+            {
+                JToken devices = _api.Send("GET", "device/devices");
+                lock (_lock) _units.Clear();
+                foreach (JToken device in devices) ApplyDevice(device);
+            });
+            UnitsChanged();
+        }
+
+        private void ApplyDevice(JToken device)
+        {
+            var type = (string)device["deviceType"];
+            if (type == "confideaWapG4") SoftwareVersion = (string)device["softwareVersion"];
+            if (type != "confideaG4Flex" && type != "confideaG4Go") return;
+
+            JToken power = device["powerState"], battery = power == null ? null : power["batteryStatus"];
+            var unit = new Unit
+            {
+                Serial = (string)device["serial"],
+                IsOnline = (string)device["state"] == "online",
+                OnExternalPower = power != null && (string)power["powerSource"] != "battery",
+                Firmware = (string)device["firmwareVersion"],
+                SlotA = Level(battery, "slotA"),
+                SlotB = Level(battery, "slotB"),
+                MinutesLeft = battery == null ? -1 : (int?)battery["runtimeToEmpty"] ?? -1
+            };
+            unit.Battery = Math.Max(unit.SlotA, unit.SlotB);
+            // Certains firmwares renvoient 0 partout, meme batterie pleine : c'est une valeur inconnue
+            if (unit.Battery <= 0 && unit.MinutesLeft <= 0)
+                unit.Battery = unit.SlotA = unit.SlotB = unit.MinutesLeft = -1;
+
+            int seat;
+            lock (_lock)
+            {
+                unit.SeatNumber = _seatOfUnit.TryGetValue(unit.Serial, out seat) ? seat : 0;
+                _units[unit.Serial] = unit;
+            }
+        }
+
+        private static int Level(JToken battery, string slot)
+        {
+            JToken details = battery == null ? null : battery["details"];
+            JToken found = details == null ? null : details.FirstOrDefault(item => (string)item["slotName"] == slot);
+            return found == null ? -1 : (int?)found["percentage"] ?? -1;
+        }
+
+        /// <summary>Met a jour les totaux et signale les postes qui passent sous le seuil.</summary>
+        private void UnitsChanged()
+        {
+            var low = new List<Unit>();
+            lock (_lock)
+            {
+                List<Unit> online = _units.Values.Where(unit => unit.IsOnline).ToList();
+                OnlineUnits = online.Count;
+                LowestBattery = online.Where(unit => unit.Battery >= 0)
+                    .Select(unit => unit.Battery).DefaultIfEmpty(-1).Min();
+                foreach (Unit unit in online)
+                {
+                    if (unit.Battery < 0) continue;
+                    if (unit.Battery < LowBatteryThreshold && !unit.OnExternalPower)
+                    {
+                        if (_lowUnits.Add(unit.Serial)) low.Add(unit.Copy());
+                    }
+                    // Marge : une charge qui oscille autour du seuil ne doit pas repeter l'alerte
+                    else if (unit.OnExternalPower || unit.Battery >= LowBatteryThreshold + 5)
+                        _lowUnits.Remove(unit.Serial);
+                }
+            }
+            Action<Unit> handler = BatteryLow;
+            if (handler != null)
+                foreach (Unit unit in low) handler(unit);
         }
 
         private static void Optional(Action action)
@@ -339,11 +445,18 @@ namespace TelevicConfero
                 case "Recording.StateChanged": IsRecording = (string)data["state"] == "recording"; break;
                 case "Audio.LoudspeakerVolumeChanged": VolumeDb = (int)data["gain"] / 10.0; break;
                 case "Meeting.MeetingStateChanged": LoadMeeting(); break;
+                case "Room.SeatChanged": LoadDevices(); break;      // poste deplace vers une autre place
+                case "Device.DeviceAdded":
+                case "Device.DeviceChanged":
+                    ApplyDevice(data);
+                    UnitsChanged();
+                    break;
+                case "Device.DeviceRemoved":
+                    lock (_lock) _units.Remove((string)data);
+                    UnitsChanged();
+                    break;
                 case "Room.SeatAdded":
                 case "Room.SeatRemoved": LoadAll(); break;
-                default:
-                    if (module == "Device") LoadDevices();
-                    break;
             }
         }
 

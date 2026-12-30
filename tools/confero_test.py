@@ -2,7 +2,7 @@
 """Teste un Confidea WAP G4 par l'API Confero et mesure ses temps de reponse.
 
   python tools/confero_test.py --ip 192.168.1.70 --model "Confidea WAP G4 Dante" \\
-      --year 2021 --firmware 7.21 --seat 1
+      --year 2021 --seat 1
 
 Le jeton API est demande. --seat ouvre brievement le micro de cette place.
 Le resultat est ecrit dans results/. Python 3.8+, aucune dependance.
@@ -153,6 +153,41 @@ def test_settings(api):
     return api.send("GET", "discussion/settings") == settings
 
 
+def test_role(api, seat):
+    def read():
+        return next(s["role"] for s in api.send("GET", "discussion/seats") if s["seatNumber"] == seat)
+
+    def write(role):
+        try:
+            api.send("PATCH", "room/seats/%d" % seat, {"role": role})
+        except Refused as error:
+            if str(error) != "400":
+                raise
+            api.send("PATCH", "room/seats/%d" % seat, role)
+    original = read()
+    other = "vip" if original != "vip" else "delegate"
+    try:
+        write(other)
+        return until(lambda: read() == other)
+    finally:
+        write(original)
+
+
+def test_batteries(api):
+    """Vrai si au moins un poste en ligne donne une charge."""
+    details = [level["percentage"] for device in api.send("GET", "device/devices") if device["state"] == "online"
+               for level in device.get("powerState", {}).get("batteryStatus", {}).get("details", [])]
+    return any(details)
+
+
+def software_version(api):
+    try:
+        return next((d.get("softwareVersion") for d in api.send("GET", "device/devices")
+                     if d.get("deviceType") == "confideaWapG4"), None)
+    except Refused:
+        return None
+
+
 def test_recording(api):
     if api.send("GET", "recording/state")["state"] != "idle":
         raise SystemExit("Un enregistrement est en cours.")
@@ -185,6 +220,7 @@ def run(args):
     commands, timings = {}, {}
     seats = api.send("GET", "discussion/seats")
     commands["Seats"] = "ok"
+    firmware = args.firmware or software_version(api) or "inconnu"
     events = Events(api)
     events.start()
     time.sleep(0.5)
@@ -194,6 +230,9 @@ def run(args):
         commands[name] = outcome(lambda: api.send("GET", path) is not None or name in ("Speakers", "Requests"))
     commands["Discussion settings"] = outcome(lambda: test_settings(api))
     commands["Volume"] = outcome(lambda: test_volume(api, timings, events))
+    commands["Batteries"] = outcome(lambda: test_batteries(api))
+    if args.role:
+        commands["Seat role"] = outcome(lambda: test_role(api, args.role))
     if args.seat:
         test_microphone(api, events, args.seat, commands, timings)
     if args.recording:
@@ -204,7 +243,7 @@ def run(args):
     if args.reboot:
         test_reboot(api, commands, timings)
 
-    return {"model": args.model, "year": args.year, "connection": args.connection, "firmware": args.firmware,
+    return {"model": args.model, "year": args.year, "connection": args.connection, "firmware": firmware,
             "seats": len(seats), "date": datetime.date.today().isoformat(), "timings": timings, "commands": commands}
 
 
@@ -216,7 +255,8 @@ def main():
     parser.add_argument("--ca", help="certificat auto-signe du WAP, au format PEM")
     parser.add_argument("--model", required=True)
     parser.add_argument("--year", type=int, required=True, help="annee du materiel")
-    parser.add_argument("--firmware", required=True, help="version Confero, affichee sur sa page d'accueil")
+    parser.add_argument("--firmware", help="version Confero, lue sur le WAP si absente")
+    parser.add_argument("--role", type=int, help="place dont le role sera change puis retabli")
     parser.add_argument("--seat", type=int, help="place dont le micro sera ouvert brievement")
     parser.add_argument("--recording", action="store_true", help="demarre puis arrete un enregistrement")
     parser.add_argument("--reboot", action="store_true", help="redemarre le WAP et mesure la duree")

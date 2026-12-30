@@ -14,7 +14,7 @@ namespace ConferenceControl
     public class ControlSystem : CrestronControlSystem
     {
         private const string Help =
-            "conf mic <n> on|off|mute|clear|vol <dB>|rec on|rec off|meeting on|meeting off|units off|status";
+            "conf mic <n> on|off|role <n> delegate|vip|chairperson|listener|battery|mute|clear|vol <dB>|rec on|rec off|meeting on|meeting off|units off|status";
 
         private ConferoSystem _conference;
 
@@ -34,6 +34,8 @@ namespace ConferenceControl
                     // Exemple avec une camera PTZ : rappeler le preset de la place qui parle
                     // if (seat.MicrophoneOn) _camera.RecallPreset(seat.Number);
                 };
+                _conference.BatteryLow += unit => ErrorLog.Notice(
+                    "Televic : batterie faible, place {0}, {1} %", unit.SeatNumber, unit.Battery);
                 _conference.Start();
 
                 CrestronEnvironment.ProgramStatusEventHandler += type =>
@@ -52,10 +54,17 @@ namespace ConferenceControl
         {
             string[] w = (arguments ?? "").Trim().ToLowerInvariant().Split(' ');
             int number = 0;
+            SeatRole role = SeatRole.Delegate;
             bool isNumber = w.Length > 1 && int.TryParse(w[1], out number);
             bool on = w[w.Length - 1] == "on";
 
             if (w[0] == "mic" && isNumber && w.Length == 3) _conference.SetMicrophone(number, on);
+            else if (w[0] == "role" && isNumber && w.Length == 3 && Enum.TryParse(w[2], true, out role)
+                     && Enum.IsDefined(typeof(SeatRole), role)) _conference.SetRole(number, role);
+            else if (w[0] == "battery")
+                foreach (Unit unit in _conference.Units.OrderBy(unit => unit.SeatNumber))
+                    CrestronConsole.PrintLine("Place {0} : {1} %, {2} min, en ligne : {3} ({4})",
+                        unit.SeatNumber, unit.Battery, unit.MinutesLeft, unit.IsOnline, unit.Serial);
             else if (w[0] == "mute") _conference.MuteAll();
             else if (w[0] == "clear") _conference.ClearRequests();
             else if (w[0] == "vol" && isNumber) _conference.SetVolume(number);

@@ -7,7 +7,7 @@ namespace TelevicConfero
         public bool MicrophoneOn { get; internal set; }
         public bool RequestingToSpeak { get; internal set; }
 
-        /// <summary>delegate, chairperson, vip...</summary>
+        /// <summary>delegate, chairperson, vip ou listener</summary>
         public string Role { get; internal set; }
 
         internal Seat Copy() { return (Seat)MemberwiseClone(); }

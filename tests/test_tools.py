@@ -28,6 +28,8 @@ class FakeConfero:
         self.seats = {n: {"seatNumber": n, "microphoneOn": False, "requestingToSpeak": n == 3,
                           "role": "chairperson" if n == 1 else "delegate"} for n in (1, 2, 3, 7)}
         self.gain, self.recording, self.events, self.next_id, self.log = -100, "idle", [], 1, []
+        self.role_as_text = False
+        self.levels = {"a": (12, 64), "b": (0, 0)}
         self.settings = {"microphoneMode": "request", "maximumNumberOfSpeakers": 3,
                          "options": {"switchOffAllowed": True}}
 
@@ -47,6 +49,13 @@ class FakeConfero:
         self.emit("Discussion", "SeatChanged", dict(self.seats[number]))
         self.emit("Discussion", "SpeakersChanged", self.speakers())
         self.emit("Discussion", "RequestsChanged", self.requests())
+
+    def device(self, serial, source="battery"):
+        a, b = self.levels[serial]
+        return {"serial": serial, "state": "online", "deviceType": "confideaG4Flex", "firmwareVersion": "7.4.1",
+                "powerState": {"powerSource": source, "batteryStatus": {
+                    "runtimeToEmpty": max(a, b) * 6,
+                    "details": [{"slotName": "slotA", "percentage": a}, {"slotName": "slotB", "percentage": b}]}}}
 
     def handle(self, method, path, query, body):
         """Renvoie (code, corps)."""
@@ -105,12 +114,20 @@ class FakeConfero:
                 self.emit("Recording", "StateChanged", {"state": self.recording})
                 return 204, None
             return 200, {"state": self.recording}
+        role = re.fullmatch("room/seats/([0-9]+)", path)
+        if role and method == "PATCH":
+            if isinstance(body, str) != self.role_as_text:
+                return 400, {}
+            self.seats[int(role.group(1))]["role"] = body if self.role_as_text else body["role"]
+            self.emit("Discussion", "SeatChanged", dict(self.seats[int(role.group(1))]))
+            return 204, None
+        if path == "room/seats/discussion":
+            return 200, [{"seatNumber": 2, "state": "online", "units": ["a"], "capabilities": []},
+                         {"seatNumber": 7, "state": "online", "units": ["b"], "capabilities": []}]
         if path == "device/devices":
-            return 200, [{"serial": "a", "state": "online", "powerState": {"batteryStatus": {
-                "details": [{"slotName": "slotA", "percentage": 12}, {"slotName": "slotB", "percentage": 64}]}}},
-                {"serial": "b", "state": "online", "powerState": {"batteryStatus": {
-                    "details": [{"slotName": "slotA", "percentage": 0}]}}},
-                {"serial": "c", "state": "offline"}]
+            return 200, [self.device("a"), self.device("b"), dict(self.device("a"), serial="c", state="offline"),
+                         {"serial": "w", "state": "online", "deviceType": "confideaWapG4",
+                          "powerState": {"powerSource": "poe"}, "softwareVersion": "7.21.0-1"}]
         return (405 if path == "meeting" else 204 if method == "POST" else 404), None
 
 
@@ -131,7 +148,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    do_GET = do_PUT = do_POST = do_DELETE = answer
+    do_GET = do_PATCH = do_PUT = do_POST = do_DELETE = answer
 
     def log_message(self, *args):
         pass
@@ -152,8 +169,8 @@ class ToolsTest(unittest.TestCase):
 
     def run_test(self, **changes):
         values = dict(ip="127.0.0.1", port=self.server.server_address[1], token=TOKEN, context=None,
-                      connection="http", model="Confidea WAP G4 Dante", year=2021, firmware="7.21",
-                      seat=2, recording=True, reboot=False)
+                      connection="http", model="Confidea WAP G4 Dante", year=2021, firmware=None,
+                      seat=2, role=3, recording=True, reboot=False)
         values.update(changes)
         return confero_test.run(argparse.Namespace(**values))
 
@@ -163,15 +180,21 @@ class ToolsTest(unittest.TestCase):
         result = self.run_test()
         self.assertEqual(before, json.dumps([system.seats, system.gain, system.recording, system.settings]))
         for name in ("Seats", "Microphone on", "Microphone off", "Volume", "Discussion settings",
-                     "Recording", "Devices", "Notifications"):
+                     "Recording", "Devices", "Batteries", "Seat role", "Notifications"):
             self.assertEqual("ok", result["commands"][name], name)
+        self.assertEqual("7.21.0-1", result["firmware"])
         self.assertEqual("refused 405", result["commands"]["Meeting status"])
         self.assertLess(result["timings"]["mic_on_ms"], 500)
         self.assertNotIn(TOKEN, json.dumps(result))
 
     def test_microphones_untouched_without_seat(self):
-        self.run_test(seat=None, recording=False)
+        self.run_test(seat=None, role=None, recording=False)
         self.assertFalse([entry for entry in self.server.system.log if entry[0] == "PUT" and "seats" in entry[1]])
+
+    def test_role_sent_as_text(self):
+        self.server.system.role_as_text = True
+        self.assertEqual("ok", self.run_test()["commands"]["Seat role"])
+        self.assertEqual("delegate", self.server.system.seats[3]["role"])
 
     def test_wrong_token(self):
         with self.assertRaises(confero_test.Refused):
@@ -185,7 +208,7 @@ class ToolsTest(unittest.TestCase):
             self.assertIn("Aucun système testé", build_table.build(root))
             (root / "results/a.json").write_text(json.dumps(self.run_test()))
             page = build_table.build(root)
-        self.assertIn("| Confidea WAP G4 Dante | HTTP | 2021 | 7.21 |", page)
+        self.assertIn("| Confidea WAP G4 Dante | HTTP | 2021 | 7.21.0-1 |", page)
         self.assertIn("| Meeting status | ❌ 405 |", page)
 
     def test_committed_table_is_current(self):
