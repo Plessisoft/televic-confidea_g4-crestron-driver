@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Genere le .cpz -->
+    <PackageReference Include="Crestron.SimplSharp.SDK.Program" Version="2.*" />
+    <ProjectReference Include="..\..\src\TelevicConfero\TelevicConfero.csproj" />
+  </ItemGroup>
+</Project>
